@@ -290,10 +290,10 @@ def _draw_desk_and_monitor(
     d.rectangle([sx0, sy0, sx1, sy1], fill=(12, 22, 28))
     d.rectangle([sx0, sy0, sx1, sy1], outline=(8, 14, 18))
 
-    messages = [truncate(c.get("message", ""), 13) for c in commits if c.get("message")]
+    messages = [truncate(c.get("message", ""), 11) for c in commits if c.get("message")]
     messages = [m for m in messages if m]
     if not messages:
-        messages = ["NO RECENT COMMITS"]
+        messages = ["NO COMMITS"]
     lines = messages[:4]
     line_h = 9
     offset = (frame * line_h) // max(1, frames)

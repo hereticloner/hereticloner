@@ -31,3 +31,32 @@ def test_render_gif(tmp_path):
         assert im.size == (480, 300)
         assert im.n_frames == 4
         assert im.info.get("loop") == 0
+
+
+def test_monitor_text_stays_inside_screen():
+    text_col = (132, 232, 172)
+    states = [
+        {
+            "city": "Ankara",
+            "weather": {"temp_c": -1, "category": "clear", "is_day": False},
+            "commits": [{"message": "X" * 120 + " 🚀 emoji commit"}],
+            "languages": [],
+        },
+        {
+            "city": "Ankara",
+            "weather": {"temp_c": -1, "category": "clear", "is_day": False},
+            "commits": [],
+            "languages": [],
+        },
+    ]
+    for state in states:
+        for frame in range(12):
+            img = render_frame(state, frame)
+            px = img.load()
+            outside = [
+                (x, y)
+                for y in range(150)
+                for x in range(240)
+                if px[x, y] == text_col and not (140 <= x <= 222 and 61 <= y <= 87)
+            ]
+            assert outside == []
