@@ -6,8 +6,13 @@ import os
 import sys
 from pathlib import Path
 
-from .data import DataError, fetch_github_data, fetch_json, get_weather
-from .scene import FRAME_COUNT, SCALE, render_gif, sample_state
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from scripts.data import DataError, fetch_github_data, fetch_json, get_weather
+    from scripts.scene import FRAME_COUNT, SCALE, render_gif, sample_state
+else:
+    from .data import DataError, fetch_github_data, fetch_json, get_weather
+    from .scene import FRAME_COUNT, SCALE, render_gif, sample_state
 
 LOCATIONS = {"ankara": (39.9334, 32.8597)}
 

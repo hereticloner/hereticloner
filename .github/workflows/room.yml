@@ -1,0 +1,29 @@
+name: room
+on:
+  schedule:
+    - cron: "15 */2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/generate.py --user hereticloner --location Ankara --out room/room.gif
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd room
+          git init -q -b room
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add room.gif
+          git commit -qm "Update pixel room"
+          git push -fq "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" room
