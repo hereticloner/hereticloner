@@ -6,6 +6,9 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
+
+ISTANBUL = ZoneInfo("Europe/Istanbul")
 
 
 class DataError(Exception):
@@ -22,9 +25,11 @@ def weather_category(code: int) -> str:
         return "cloudy"
     if code in (45, 48):
         return "fog"
-    if code in range(51, 68) or code in range(80, 83):
+    if 51 <= code <= 57:
+        return "drizzle"
+    if 61 <= code <= 67 or 80 <= code <= 82:
         return "rain"
-    if code in range(71, 78) or code in (85, 86):
+    if 71 <= code <= 77 or code in (85, 86):
         return "snow"
     if 95 <= code <= 99:
         return "storm"
@@ -44,29 +49,81 @@ def fetch_json(url: str, token: str | None = None, timeout: float = 15) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _parse_local(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ISTANBUL)
+    return dt.astimezone(ISTANBUL)
+
+
+def _phase(now: datetime, sunrise: datetime | None, sunset: datetime | None, is_day: bool) -> str:
+    if not is_day:
+        return "night"
+    if sunrise is not None and 0 <= (now - sunrise).total_seconds() <= 3600:
+        return "dawn"
+    if sunset is not None and 0 <= (sunset - now).total_seconds() <= 3600:
+        return "dusk"
+    return "day"
+
+
+def _fallback_phase(hour: int) -> str:
+    if hour < 6 or hour >= 20:
+        return "night"
+    if hour < 8:
+        return "dawn"
+    if hour < 18:
+        return "day"
+    return "dusk"
+
+
 def get_weather(
     lat: float,
     lon: float,
     timeout: float = 15,
     now: datetime | None = None,
 ) -> dict:
-    """Fetch current weather; fall back to a clear sky on any failure."""
+    """Fetch current weather and sky phase; fall back to a clear sky on failure."""
     url = (
         "https://api.open-meteo.com/v1/forecast"
         f"?latitude={lat}&longitude={lon}"
-        "&current=temperature_2m,weather_code,is_day&timezone=Europe/Istanbul"
+        "&current=temperature_2m,weather_code,is_day&daily=sunrise,sunset"
+        "&forecast_days=1&timezone=Europe/Istanbul"
     )
     try:
         data = fetch_json(url, timeout=timeout)
         cur = data["current"]
+        is_day = bool(cur["is_day"])
+        daily = data.get("daily") or {}
+        sunrise_s = (daily.get("sunrise") or [None])[0]
+        sunset_s = (daily.get("sunset") or [None])[0]
+        sunrise = _parse_local(sunrise_s)
+        sunset = _parse_local(sunset_s)
+        cur_time = _parse_local(cur.get("time"))
+        if cur_time is None:
+            cur_time = datetime.now(ISTANBUL)
         return {
             "temp_c": int(round(float(cur["temperature_2m"]))),
             "category": weather_category(int(cur["weather_code"])),
-            "is_day": bool(cur["is_day"]),
+            "is_day": is_day,
+            "phase": _phase(cur_time, sunrise, sunset, is_day),
+            "sunrise": sunrise_s,
+            "sunset": sunset_s,
         }
     except Exception:
-        now = now or datetime.now()
-        return {"temp_c": 0, "category": "clear", "is_day": 6 <= now.hour < 19}
+        now = now or datetime.now(ISTANBUL)
+        return {
+            "temp_c": 0,
+            "category": "clear",
+            "is_day": 6 <= now.hour < 19,
+            "phase": _fallback_phase(now.hour),
+            "sunrise": None,
+            "sunset": None,
+        }
 
 
 API = "https://api.github.com"
@@ -165,14 +222,13 @@ def recent_commits(
     return commits[:12]
 
 
-def language_books(
+def _language_totals(
     user: str,
     repos: list[dict],
     token: str | None = None,
     fetch=fetch_json,
     stats: dict | None = None,
-) -> list[str]:
-    """Aggregate repository languages by bytes; return top six language names."""
+) -> dict[str, int]:
     totals: dict[str, int] = {}
     ok = 0
     for repo in repos:
@@ -182,13 +238,25 @@ def language_books(
             raw = fetch(url, token=token)
         except Exception:
             continue
-        ok += 1
         if not isinstance(raw, dict):
             continue
+        ok += 1
         for lang, size in raw.items():
             totals[str(lang)] = totals.get(str(lang), 0) + int(size or 0)
     if stats is not None:
         stats["langs_ok"] = stats.get("langs_ok", 0) + ok
+    return totals
+
+
+def language_books(
+    user: str,
+    repos: list[dict],
+    token: str | None = None,
+    fetch=fetch_json,
+    stats: dict | None = None,
+) -> list[str]:
+    """Aggregate repository languages by bytes; return top six language names."""
+    totals = _language_totals(user, repos, token=token, fetch=fetch, stats=stats)
     ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
     return [lang for lang, _ in ranked[:6]]
 
@@ -204,7 +272,13 @@ def fetch_github_data(
         raise DataError(f"no public repos found for {user}")
     stats = {"commits_ok": 0, "langs_ok": 0}
     commits = recent_commits(user, repos, token=token, fetch=fetch, stats=stats)
-    languages = language_books(user, repos, token=token, fetch=fetch, stats=stats)
+    totals = _language_totals(user, repos, token=token, fetch=fetch, stats=stats)
     if stats["commits_ok"] + stats["langs_ok"] == 0:
         raise DataError(f"all GitHub repo requests failed for {user}")
-    return {"commits": commits, "languages": languages}
+    ranked = sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+    languages = [lang for lang, _ in ranked[:6]]
+    return {
+        "commits": commits,
+        "languages": languages,
+        "language_bytes": {lang: totals[lang] for lang in languages},
+    }

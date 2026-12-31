@@ -4,7 +4,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -14,7 +16,36 @@ else:
     from .data import DataError, fetch_github_data, fetch_json, get_weather
     from .scene import FRAME_COUNT, SCALE, render_gif, sample_state
 
+ISTANBUL = ZoneInfo("Europe/Istanbul")
 LOCATIONS = {"ankara": (39.9334, 32.8597)}
+
+
+def _parse_date(value: object) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ISTANBUL)
+    return dt.astimezone(ISTANBUL)
+
+
+def summarize_activity(commits: list[dict], now: datetime | None = None) -> tuple[bool, int]:
+    """Return (has commit in last 24h, activity level 0..3 from recent active days)."""
+    now = now or datetime.now(ISTANBUL)
+    cutoff24 = now - timedelta(hours=24)
+    cutoff7 = now - timedelta(days=7)
+    recent = False
+    days: set = set()
+    for c in commits:
+        dt = _parse_date(c.get("date"))
+        if dt is None:
+            continue
+        if dt >= cutoff24:
+            recent = True
+        if dt >= cutoff7:
+            days.add(dt.date())
+    return recent, min(3, len(days))
 
 
 def resolve_location(value: str) -> tuple[float, float]:
@@ -41,19 +72,27 @@ def build_state(
     token: str | None,
     mock: bool = False,
     fetch=fetch_json,
+    now: datetime | None = None,
 ) -> dict:
     """Combine GitHub data and live weather into the scene state."""
     if mock:
         return dict(sample_state)
     lat, lon = resolve_location(location)
+    now = now or datetime.now(ISTANBUL)
     data = fetch_github_data(user, token=token, fetch=fetch)
     weather = get_weather(lat, lon)
     city = "Ankara" if "," in location else location.strip().title()
+    commits = data.get("commits", [])
+    recent, activity = summarize_activity(commits, now=now)
     return {
         "city": city,
         "weather": weather,
-        "commits": data.get("commits", []),
+        "commits": commits,
         "languages": data.get("languages", []),
+        "language_bytes": data.get("language_bytes", {}),
+        "date": now.astimezone(ISTANBUL).date().isoformat(),
+        "recent_commit": recent,
+        "activity": activity,
     }
 
 

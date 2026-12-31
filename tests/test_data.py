@@ -18,6 +18,7 @@ def test_weather_categories():
     assert weather_category(2) == "partly"
     assert weather_category(3) == "cloudy"
     assert weather_category(45) == "fog"
+    assert weather_category(53) == "drizzle"
     assert weather_category(61) == "rain"
     assert weather_category(81) == "rain"
     assert weather_category(73) == "snow"
@@ -34,9 +35,43 @@ def test_get_weather_fallback_on_error(monkeypatch):
 
     monkeypatch.setattr(d, "fetch_json", boom)
     night = get_weather(39.93, 32.86, now=datetime(2026, 12, 31, 23, 0))
-    assert night == {"temp_c": 0, "category": "clear", "is_day": False}
+    assert night == {
+        "temp_c": 0,
+        "category": "clear",
+        "is_day": False,
+        "phase": "night",
+        "sunrise": None,
+        "sunset": None,
+    }
     day = get_weather(39.93, 32.86, now=datetime(2026, 12, 31, 12, 0))
     assert day["is_day"] is True
+    assert day["phase"] == "day"
+
+
+def test_get_weather_phases(monkeypatch):
+    import scripts.data as d
+
+    def fake(url, token=None, timeout=15):
+        return {
+            "current": {"time": "2026-12-31T08:10", "temperature_2m": -1.2, "weather_code": 71, "is_day": 1},
+            "daily": {"sunrise": ["2026-12-31T08:05"], "sunset": ["2026-12-31T17:35"]},
+        }
+
+    monkeypatch.setattr(d, "fetch_json", fake)
+    dawn = get_weather(39.93, 32.86)
+    assert dawn["temp_c"] == -1
+    assert dawn["category"] == "snow"
+    assert dawn["phase"] == "dawn"
+    assert dawn["sunrise"] == "2026-12-31T08:05"
+
+    def dusk_fake(url, token=None, timeout=15):
+        r = fake(url, token, timeout)
+        r["current"]["time"] = "2026-12-31T17:10"
+        return r
+
+    monkeypatch.setattr(d, "fetch_json", dusk_fake)
+    dusk = get_weather(39.93, 32.86)
+    assert dusk["phase"] == "dusk"
 
 
 REPOS = [
@@ -94,6 +129,8 @@ def test_commits_and_fallback_dedupe():
 def test_language_books_aggregates():
     repos = list_repos("u", fetch=fake_fetch)
     assert language_books("u", repos, fetch=fake_fetch) == ["Python", "Rust", "JavaScript"]
+    data = fetch_github_data("u", fetch=fake_fetch)
+    assert data["language_bytes"] == {"Python": 1300, "Rust": 900, "JavaScript": 500}
 
 
 def test_partial_repo_failure_skips_repo():

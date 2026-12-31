@@ -1,6 +1,23 @@
 from PIL import Image
 
-from scripts.scene import language_color, render_frame, render_gif, sample_state, truncate
+from scripts.scene import (
+    FRAME_COUNT,
+    FRAME_MS,
+    language_color,
+    render_frame,
+    render_gif,
+    sample_state,
+    truncate,
+    wrap_text,
+)
+
+
+def test_claude_animation_constants_and_wrap():
+    assert FRAME_COUNT == 16
+    assert FRAME_MS == 150
+    lines = wrap_text("feat(play): a visible play button on every song row", 13, 3)
+    assert 1 <= len(lines) <= 3
+    assert all(len(line) <= 13 for line in lines)
 
 
 def test_truncate_and_colors():
@@ -34,7 +51,7 @@ def test_render_gif(tmp_path):
 
 
 def test_monitor_text_stays_inside_screen():
-    text_col = (132, 232, 172)
+    text_col = (143, 240, 164)
     states = [
         {
             "city": "Ankara",
