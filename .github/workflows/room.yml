@@ -16,7 +16,7 @@ jobs:
       - run: pip install -r requirements.txt
       - env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python scripts/generate.py --user hereticloner --location Ankara --out room/room.gif
+        run: python scripts/animate.py --user hereticloner --base room.png --out room/room.gif
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
