@@ -41,8 +41,8 @@ DEFAULT_BG = (19, 27, 30)
 COMMIT_MAX_CHARS = 16
 # 16-frame cycle: idle, a blink, a short wing flap, then idle again
 BIRD_SEQUENCE = (0, 0, 0, 1, 0, 0, 0, 0, 2, 3, 2, 3, 0, 1, 0, 0)
-# 16-frame cycle for the lying cat: idle, eyes closed, idle, tail flick
-CAT_SEQUENCE = (0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 3, 0)
+# 16-frame cycle for the sleeping cat on the bed: asleep, brief tail swish, asleep
+CAT_SEQUENCE = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 3, 3, 0, 0)
 RAIN_COLORS = ((150, 190, 226), (190, 222, 246))
 SNOW_COLORS = ((244, 248, 255), (210, 226, 246))
 STAR_COLORS = ((255, 250, 220), (190, 214, 255), (255, 226, 164))
