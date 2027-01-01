@@ -737,9 +737,6 @@ def render_frame(state: dict, frame: int, frames: int = FRAME_COUNT) -> Image.Im
 
     # windowsill plant grows with the commit streak (activity level)
     _draw_plant(d, 93, 74, int(state.get("activity", 1)), True)
-
-    temp = int(weather.get("temp_c", 0))
-    draw_text(d, 22, 84, f"{city.upper()} {temp}°C", LIGHT_RAMP[2], 1)
     return img
 
 
