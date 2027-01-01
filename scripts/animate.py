@@ -18,12 +18,12 @@ from PIL import Image, ImageDraw
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from scripts.data import DataError, fetch_github_data, get_weather
-    from scripts.pixel_font import draw_text, text_width
-    from scripts.scenes import SCENE_KEYS, SCENE_LABELS, normalize_scene, scene_for_weather
+    from scripts.pixel_font_small import draw_small_text, small_text_width
+    from scripts.scenes import SCENE_KEYS, normalize_scene, scene_for_weather
 else:
     from .data import DataError, fetch_github_data, get_weather
-    from .pixel_font import draw_text, text_width
-    from .scenes import SCENE_KEYS, SCENE_LABELS, normalize_scene, scene_for_weather
+    from .pixel_font_small import draw_small_text, small_text_width
+    from .scenes import SCENE_KEYS, normalize_scene, scene_for_weather
 
 FRAME_COUNT = 16
 FRAME_MS = 150
@@ -38,7 +38,11 @@ SAMPLE_COMMITS = [
 
 DEFAULT_FG = (142, 214, 152)
 DEFAULT_BG = (19, 27, 30)
-DEFAULT_ACCENT = (255, 196, 104)
+COMMIT_MAX_CHARS = 16
+# 16-frame cycle: idle, a blink, a short wing flap, then idle again
+BIRD_SEQUENCE = (0, 0, 0, 1, 0, 0, 0, 0, 2, 3, 2, 3, 0, 1, 0, 0)
+# 16-frame cycle for the lying cat: idle, eyes closed, idle, tail flick
+CAT_SEQUENCE = (0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 2, 2, 3, 3, 0)
 RAIN_COLORS = ((150, 190, 226), (190, 222, 246))
 SNOW_COLORS = ((244, 248, 255), (210, 226, 246))
 STAR_COLORS = ((255, 250, 220), (190, 214, 255), (255, 226, 164))
@@ -83,7 +87,7 @@ def _wrap_text(text: str, max_chars: int, max_lines: int = 3) -> list[str]:
     return lines
 
 
-def build_commit_lines(commits: list[dict], max_chars: int = 11) -> list[str]:
+def build_commit_lines(commits: list[dict], max_chars: int = COMMIT_MAX_CHARS) -> list[str]:
     """Turn recent commit messages into short monitor lines."""
     lines: list[str] = []
     for commit in commits[:3]:
@@ -112,6 +116,35 @@ def build_commit_lines(commits: list[dict], max_chars: int = 11) -> list[str]:
 # Manifest
 
 
+def load_bird_frames(path: str | Path) -> list[Image.Image]:
+    """Split the 2x2 white-bird sheet into four trimmed RGBA frames."""
+    im = Image.open(path).convert("RGBA")
+    cw, ch = im.width // 2, im.height // 2
+    frames: list[Image.Image] = []
+    for x0, y0 in ((0, 0), (cw, 0), (0, ch), (cw, ch)):
+        cell = im.crop((x0, y0, x0 + cw, y0 + ch))
+        bbox = cell.getchannel("A").getbbox()
+        frames.append(cell.crop(bbox) if bbox else cell)
+    return frames
+
+
+def _load_sprite_sheet(path: str | Path, grid: tuple[int, int], trim: bool = True) -> list[Image.Image]:
+    """Split an RGBA sprite sheet into row-major frames (optionally trimmed)."""
+    im = Image.open(path).convert("RGBA")
+    cols, rows = grid
+    cw, ch = im.width // cols, im.height // rows
+    frames: list[Image.Image] = []
+    for row in range(rows):
+        for col in range(cols):
+            cell = im.crop((col * cw, row * ch, (col + 1) * cw, (row + 1) * ch))
+            if not trim:
+                frames.append(cell)
+                continue
+            bbox = cell.getchannel("A").getbbox()
+            frames.append(cell.crop(bbox) if bbox else cell)
+    return frames
+
+
 def load_manifest(path: str | Path) -> dict:
     """Load and lightly validate scenes.json."""
     manifest_path = Path(path)
@@ -125,6 +158,23 @@ def load_manifest(path: str | Path) -> dict:
         raise ValueError(f"manifest missing scenes: {', '.join(missing)}")
     data["size"] = list(size)
     data["_dir"] = str(manifest_path.parent)
+    bird_path = Path(data["_dir"]) / data.get("bird_sheet", "assets/bird_sheet.png")
+    try:
+        bird_frames = load_bird_frames(bird_path)
+    except OSError as exc:
+        raise ValueError(f"could not read bird sprite sheet {bird_path}: {exc}") from exc
+    data["_bird_frames"] = bird_frames
+    cat_frames: list[Image.Image] = []
+    if data.get("cat_sheet"):
+        cat_path = Path(data["_dir"]) / data["cat_sheet"]
+        try:
+            cat_frames = _load_sprite_sheet(cat_path, (4, 1), trim=False)
+        except OSError as exc:
+            raise ValueError(f"could not read cat sprite sheet {cat_path}: {exc}") from exc
+    data["_cat_frames"] = cat_frames
+    for scene in scenes.values():
+        scene["_bird_frames"] = bird_frames
+        scene["_cat_frames"] = cat_frames
     return data
 
 
@@ -264,87 +314,170 @@ def _draw_weather(img: Image.Image, scene: dict, fx_key: str, frame: int, frames
 # Monitors
 
 
-def _fit_scale(width: int, height: int, longest: int, lines: int = 2) -> int:
-    for scale in (3, 2, 1):
-        if (
-            text_width("X" * longest, scale) <= width - 10
-            and 7 * scale + (lines - 1) * (9 * scale) <= height - 8
-        ):
-            return scale
-    return 1
+def _solve_linear(matrix: list[list[float]], rhs: list[float]) -> list[float]:
+    """Solve an n x n linear system with partial pivoting (pure Python)."""
+    n = len(rhs)
+    a = [row[:] + [rhs[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(a[r][col]))
+        if abs(a[pivot][col]) < 1e-12:
+            raise ValueError("degenerate screen quad")
+        a[col], a[pivot] = a[pivot], a[col]
+        p = a[col][col]
+        for j in range(col, n + 1):
+            a[col][j] /= p
+        for r in range(n):
+            if r != col and abs(a[r][col]) > 1e-12:
+                factor = a[r][col]
+                for j in range(col, n + 1):
+                    a[r][j] -= factor * a[col][j]
+    return [a[i][n] for i in range(n)]
 
 
-def _draw_commits(panel: Image.Image, lines: list[str], frame: int, frames: int, fg: tuple) -> None:
+def _perspective_coeffs(src_w: int, src_h: int, dst_quad: list[tuple[float, float]]) -> list[float]:
+    """Coefficients mapping destination pixels back into a flat source panel.
+
+    ``dst_quad`` is ordered top-left, top-right, bottom-right, bottom-left.
+    """
+    src = [(0.0, 0.0), (src_w - 1.0, 0.0), (src_w - 1.0, src_h - 1.0), (0.0, src_h - 1.0)]
+    matrix: list[list[float]] = []
+    rhs: list[float] = []
+    for (x, y), (u, v) in zip(dst_quad, src):
+        matrix.append([x, y, 1.0, 0.0, 0.0, 0.0, -x * u, -y * u])
+        rhs.append(u)
+        matrix.append([0.0, 0.0, 0.0, x, y, 1.0, -x * v, -y * v])
+        rhs.append(v)
+    return _solve_linear(matrix, rhs)
+
+
+def _warp_panel(img: Image.Image, panel: Image.Image, quad: list[tuple[float, float]]) -> None:
+    """Perspective-warp a flat screen panel onto a monitor quad."""
+    xs = [p[0] for p in quad]
+    ys = [p[1] for p in quad]
+    bx0 = max(0, int(math.floor(min(xs))) - 1)
+    by0 = max(0, int(math.floor(min(ys))) - 1)
+    bx1 = min(img.width, int(math.ceil(max(xs))) + 1)
+    by1 = min(img.height, int(math.ceil(max(ys))) + 1)
+    local = [(x - bx0, y - by0) for x, y in quad]
+    coeffs = _perspective_coeffs(panel.width, panel.height, local)
+    layer = panel.convert("RGBA").transform(
+        (bx1 - bx0, by1 - by0),
+        Image.Transform.PERSPECTIVE,
+        coeffs,
+        resample=Image.Resampling.NEAREST,
+        fillcolor=(0, 0, 0, 0),
+    )
+    img.paste(layer, (bx0, by0), layer)
+
+
+def _paint_commits(panel: Image.Image, lines: list[str], frame: int, frames: int, fg: tuple) -> None:
     w, h = panel.size
     d = ImageDraw.Draw(panel)
-    longest = max(len(line) for line in lines) if lines else 1
-    scale = _fit_scale(w, h, longest)
-    line_h = 9 * scale
+    longest = max((len(line) for line in lines), default=1)
+    scale = 2 if w >= 120 and small_text_width("X" * longest, 2) <= w - 16 else 1
+    line_h = 13 if scale == 2 else 8
+    x0 = 8 if w >= 120 else 4
+    top = 4
     total = max(1, len(lines) * line_h)
     offset = int(round(frame * total / frames)) % total
     visible = h // line_h + 2
     for i in range(visible + 1):
-        y = 4 + i * line_h - offset
+        y = top + i * line_h - offset
         if -line_h < y < h:
-            draw_text(d, 5, y, lines[i % len(lines)], fg, scale)
+            draw_small_text(d, x0, y, lines[i % len(lines)], fg, scale)
     if (frame // 2) % 2 == 0:
-        cw = max(2, 2 * scale)
-        d.rectangle([w - cw - 4, h - cw - 4, w - 5, h - 5], fill=fg)
+        cw = 2 * scale
+        d.rectangle([w - cw - 6, h - cw - 5, w - 7, h - 6], fill=fg)
 
 
-def _draw_status(
-    panel: Image.Image,
-    label: str,
-    frame: int,
-    frames: int,
-    fg: tuple,
-    accent: tuple,
-) -> None:
+def _paint_bird(panel: Image.Image, frames_list: list[Image.Image], frame: int, frames: int) -> None:
+    if not frames_list:
+        return
     w, h = panel.size
-    d = ImageDraw.Draw(panel)
-    top = "ANKARA"
-    top_scale = 2 if w >= 100 and h >= 70 else 1
-    if text_width(top, top_scale) > w - 10:
-        top_scale = 1
-    draw_text(d, 5, 5, top, accent, top_scale)
-    # thin divider
-    d.line([(5, 7 + 7 * top_scale + 2), (w - 6, 7 + 7 * top_scale + 2)], fill=fg)
-
-    cond = (label or "").strip().upper()
-    cond_scale = _fit_scale(w, max(24, h // 2), len(cond) or 1, lines=1)
-    cond_y = 11 + 7 * top_scale + 2
-    draw_text(d, 5, cond_y, cond, fg, cond_scale)
-
-    # tiny animated level meter under the weather name
-    bars = 6
-    base_y = h - 5
-    max_bar = max(6, h - cond_y - 7 * cond_scale - 14)
-    bar_w = max(2, min(4, (w - 10) // (bars * 2)))
-    gap = bar_w
-    for i in range(bars):
-        phase = (frame + i * 3) % frames
-        height = 3 + int(round((0.5 + 0.5 * math.sin(phase / frames * math.tau + i * 0.9)) * (max_bar - 3)))
-        x = 5 + i * (bar_w + gap)
-        d.rectangle([x, base_y - height, x + bar_w - 1, base_y], fill=fg)
-    if (frame // 2) % 2 == 0:
-        d.rectangle([w - 8, 5, w - 5, 8], fill=fg)
+    seq_pos = int(frame * len(BIRD_SEQUENCE) / frames) % len(BIRD_SEQUENCE)
+    bird = frames_list[BIRD_SEQUENCE[seq_pos] % len(frames_list)]
+    scale = 2
+    while scale > 1 and (bird.width * scale > w - 8 or bird.height * scale > h - 8):
+        scale -= 1
+    sprite = bird.resize((bird.width * scale, bird.height * scale), Image.Resampling.NEAREST)
+    bob = -1 if BIRD_SEQUENCE[seq_pos] in (2, 3) and frame % 2 == 0 else 0
+    x = (w - sprite.width) // 2
+    y = (h - sprite.height) // 2 + bob
+    panel.paste(sprite, (x, y), sprite)
 
 
 def _draw_screens(img: Image.Image, scene: dict, lines: list[str], frame: int, frames: int) -> None:
+    bird_frames = scene.get("_bird_frames") or []
     for screen in scene.get("screens") or []:
-        x0, y0, x1, y1 = (int(v) for v in screen["rect"])
-        if x1 - x0 < 8 or y1 - y0 < 8:
+        if "quad" in screen:
+            quad = [(float(p[0]), float(p[1])) for p in screen["quad"]]
+        else:
+            x0, y0, x1, y1 = (float(v) for v in screen["rect"])
+            quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        panel_size = screen.get("panel_size") or [150, 96]
+        pw, ph = int(panel_size[0]), int(panel_size[1])
+        if pw < 24 or ph < 16:
             continue
         bg = tuple(screen.get("bg") or DEFAULT_BG)
         fg = tuple(screen.get("fg") or DEFAULT_FG)
-        accent = tuple(screen.get("accent") or DEFAULT_ACCENT)
-        panel = Image.new("RGB", (x1 - x0, y1 - y0), bg)
+        panel = Image.new("RGB", (pw, ph), bg)
         kind = screen.get("kind", "commits")
-        if kind == "status":
-            _draw_status(panel, screen.get("label") or scene.get("label", ""), frame, frames, fg, accent)
+        if kind == "bird":
+            _paint_bird(panel, bird_frames, frame, frames)
         else:
-            _draw_commits(panel, lines, frame, frames, fg)
-        img.paste(panel, (x0, y0))
+            _paint_commits(panel, lines, frame, frames, fg)
+        _warp_panel(img, panel, quad)
+
+
+# ---------------------------------------------------------------------------
+# Cat on the rug
+
+
+def _tint_rgba(sprite: Image.Image, tint: tuple[float, float, float]) -> Image.Image:
+    if tuple(round(v, 4) for v in tint) == (1.0, 1.0, 1.0):
+        return sprite
+    out = sprite.copy()
+    px = out.load()
+    for y in range(out.height):
+        for x in range(out.width):
+            r, g, b, a = px[x, y]
+            if a:
+                px[x, y] = (
+                    min(255, int(round(r * tint[0]))),
+                    min(255, int(round(g * tint[1]))),
+                    min(255, int(round(b * tint[2]))),
+                    a,
+                )
+    return out
+
+
+def _draw_cat(img: Image.Image, scene: dict, frame: int, frames: int) -> None:
+    cfg = scene.get("cat")
+    cat_frames = scene.get("_cat_frames") or []
+    if not cfg or not cat_frames:
+        return
+    x, y = int(cfg["pos"][0]), int(cfg["pos"][1])
+    tint = tuple(float(v) for v in (cfg.get("tint") or (1.0, 1.0, 1.0)))
+    seq_pos = int(frame * len(CAT_SEQUENCE) / frames) % len(CAT_SEQUENCE)
+    sprite = cat_frames[CAT_SEQUENCE[seq_pos] % len(cat_frames)]
+    # Soft pixel shadow anchored to the idle frame's paws so tail frames don't slide it.
+    base_bbox = cat_frames[0].getchannel("A").getbbox()
+    if base_bbox:
+        cx = x + (base_bbox[0] + base_bbox[2]) // 2
+        cy = y + base_bbox[3] - 3
+        rx = max(12, int((base_bbox[2] - base_bbox[0]) * 0.36))
+        ry = max(3, int(sprite.height * 0.06))
+        px = img.load()
+        for yy in range(max(0, cy - ry), min(img.height, cy + ry + 1)):
+            for xx in range(max(0, cx - rx), min(img.width, cx + rx + 1)):
+                nx = (xx - cx) / rx
+                ny = (yy - cy) / ry
+                if nx * nx + ny * ny <= 1.0 and (xx + yy) % 2 == 0:
+                    r, g, b = px[xx, yy]
+                    f = 0.80 if nx * nx + ny * ny < 0.55 else 0.89
+                    px[xx, yy] = (int(r * f), int(g * f), int(b * f))
+    sprite = _tint_rgba(sprite, tint)
+    img.paste(sprite, (x, y), sprite)
 
 
 # ---------------------------------------------------------------------------
@@ -414,6 +547,7 @@ def render_animated_frame(
     if fx_key is None:
         fx_key = str(scene.get("fx") or "partly")
     _draw_weather(img, scene, fx_key, frame, frames)
+    _draw_cat(img, scene, frame, frames)
     _draw_screens(img, scene, lines, frame, frames)
     _draw_twinkles(img, scene, frame, frames)
     _draw_leds(img, scene, frame, frames)
@@ -505,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                 commits = data["commits"]
         except DataError as exc:
             print(f"warning: using sample commits ({exc})", file=sys.stderr)
-    lines = build_commit_lines(commits, max_chars=11)
+    lines = build_commit_lines(commits, max_chars=COMMIT_MAX_CHARS)
     try:
         out = build_gif(manifest, key, args.out, lines, frames=args.frames)
     except Exception as exc:
