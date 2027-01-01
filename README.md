@@ -1,1 +1,1 @@
-<img src="https://raw.githubusercontent.com/hereticloner/hereticloner/room/room.gif" width="720" alt="Animated pixel-art developer room on a rainy evening with a sleeping cat" />
+<img src="https://raw.githubusercontent.com/hereticloner/hereticloner/room/room.gif" width="720" alt="Animated pixel-art room with dual monitors, a white electric guitar and a black Casio keyboard, showing Ankara's current weather and latest GitHub commits" />
